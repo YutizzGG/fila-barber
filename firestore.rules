@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function roleOf() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role; }
+    function isBarber() { return signedIn() && roleOf() == 'barber'; }
+    function isClient() { return signedIn() && roleOf() == 'client'; }
+
+    // Cadastro: cada pessoa só enxerga e altera o próprio; o papel não muda depois de criado.
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+                    && request.resource.data.role in ['barber', 'client'];
+      allow update: if signedIn() && request.auth.uid == uid
+                    && request.resource.data.role == resource.data.role;
+      allow delete: if signedIn() && request.auth.uid == uid;
+
+      // Histórico do cliente
+      match /history/{id} {
+        allow read, write: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // Barbearia: qualquer usuário logado lê; só o barbeiro dono escreve.
+    match /shops/{shopId} {
+      allow read: if signedIn();
+      allow write: if isBarber() && request.auth.uid == shopId;
+
+      match /services/{id} {
+        allow read: if signedIn();
+        allow write: if isBarber() && request.auth.uid == shopId;
+      }
+      match /actions/{id} {
+        allow read: if signedIn();
+        allow write: if isBarber() && request.auth.uid == shopId;
+      }
+      match /history/{id} {
+        allow read, write: if isBarber() && request.auth.uid == shopId;
+      }
+    }
+
+    // Senha na fila: um documento por cliente.
+    match /tickets/{uid} {
+      function validNew() {
+        let d = request.resource.data;
+        let sh = get(/databases/$(database)/documents/shops/$(d.shopId)).data;
+        let sv = get(/databases/$(database)/documents/shops/$(d.shopId)/services/$(d.serviceId)).data;
+        return d.clientId == request.auth.uid
+            && d.cancelled == false
+            && sh.status == 'open'
+            && sh.sessionId == d.sessionId
+            && sv.price == d.price
+            && sv.duration == d.duration;
+      }
+      function validCancel() {
+        return resource != null
+            && request.resource.data.cancelled == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cancelled', 'cancelledAt']);
+      }
+
+      allow read: if signedIn();
+      allow create: if isClient() && request.auth.uid == uid && validNew();
+      allow update: if isClient() && request.auth.uid == uid && (validCancel() || validNew());
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}
